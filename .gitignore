@@ -1,0 +1,38 @@
+# Python bytecode & cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+.pytest_cache/
+
+# Virtual environments
+venv/
+.venv/
+env/
+
+# Environment variables & Streamlit secrets
+.env
+.env.*
+.streamlit/secrets.toml
+
+# Generated ChromaDB vector stores (rebuilt locally via ingest.py)
+data/vectorstores/*
+!data/vectorstores/.gitkeep
+
+# Temporary PDFs uploaded through Streamlit UI
+data/raw/uploaded_clean_pdfs/*
+!data/raw/uploaded_clean_pdfs/.gitkeep
+
+# Generated evaluation outputs (remove these 2 lines if you want to commit results/charts)
+data/results/*.csv
+data/results/*.png
+
+# IDEs & editors
+.vscode/
+.idea/
+
+# OS files (Windows & macOS)
+Thumbs.db
+desktop.ini
+.DS_Store
