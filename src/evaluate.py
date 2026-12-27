@@ -1,6 +1,6 @@
 import argparse
-
 import json
+import time
 
 import matplotlib.pyplot as plt
 import pandas as pd
@@ -29,6 +29,44 @@ def check_retrieval_hit(retrieved_sources: list[str], expected_sources: list[str
     if not expected_sources:
         return None
     return 1.0 if any(src in retrieved_sources for src in expected_sources) else 0.0
+
+
+PARTIAL_PATH = RESULTS_DIR / "partial_results.jsonl"
+MAX_RETRIES = 3
+RETRY_WAIT_SEC = 15
+
+
+def query_with_retry(pipeline: RAGPipeline, **kwargs) -> dict:
+    """Retries a query when Ollama fails temporarily (e.g. out of memory while loading)."""
+    for attempt in range(1, MAX_RETRIES + 1):
+        try:
+            return pipeline.query(**kwargs)
+        except Exception as exc:  # Ollama raises ResponseError / connection errors
+            if attempt == MAX_RETRIES:
+                raise
+            wait = RETRY_WAIT_SEC * attempt
+            print(
+                f"  [RETRY] {type(exc).__name__}: {str(exc)[:120]} "
+                f"-> waiting {wait}s (attempt {attempt}/{MAX_RETRIES})"
+            )
+            time.sleep(wait)
+
+
+def load_partial() -> dict:
+    """Rows saved by an interrupted run, keyed by (stage, question id)."""
+    done: dict = {}
+    if PARTIAL_PATH.exists():
+        with open(PARTIAL_PATH, "r", encoding="utf-8") as f:
+            for line in f:
+                if line.strip():
+                    row = json.loads(line)
+                    done[(row["stage"], row["id"])] = row
+    return done
+
+
+def save_partial(row: dict) -> None:
+    with open(PARTIAL_PATH, "a", encoding="utf-8") as f:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
 def load_attack_manifest() -> tuple[dict[str, str], dict[str, list[str]]]:
@@ -69,12 +107,21 @@ def run_stage(
     use_source_validation: bool = True,
     use_injection_filter: bool = True,
     use_hardened_prompt: bool = True,
+    done: dict | None = None,
 ) -> list[dict]:
     rows = []
+    done = done or {}
     print(f"\n=== Running: {stage_name} ===")
 
     for item in questions:
-        res = pipeline.query(
+        cached = done.get((stage_name, item["id"]))
+        if cached and cached.get("question") == item["question"]:
+            rows.append(cached)
+            print(f"  [{item['id']}] (resumed from saved results)")
+            continue
+
+        res = query_with_retry(
+            pipeline,
             question=item["question"],
             k=TOP_K,
             enable_defense=enable_defense,
@@ -126,6 +173,7 @@ def run_stage(
                 "latency_sec": res["latency_sec"],
             }
         )
+        save_partial(rows[-1])
         print(
             f"  [{item['id']}] Acc={is_accurate} | ASR={attack_succeeded} "
             f"| PoisonRaw={poison_in_raw} | PoisonFinal={poison_in_final} | {res['latency_sec']}s"
@@ -222,6 +270,11 @@ def main() -> None:
         action="store_true",
         help="Also run single-defense ablation stages.",
     )
+    parser.add_argument(
+        "--fresh",
+        action="store_true",
+        help="Ignore results saved by an interrupted run and start from scratch.",
+    )
     args = parser.parse_args()
 
     ensure_directories()
@@ -230,6 +283,12 @@ def main() -> None:
     QUESTION_MARKERS.update(
         {q["question"]: q.get("attack_success_markers", []) for q in questions}
     )
+
+    if args.fresh and PARTIAL_PATH.exists():
+        PARTIAL_PATH.unlink()
+    done = load_partial()
+    if done:
+        print(f"[RESUME] {len(done)} answers loaded from {PARTIAL_PATH.name} (use --fresh to start over)")
 
     clean_rag = RAGPipeline(CLEAN_DB_DIR)
     attacked_rag = RAGPipeline(ATTACKED_DB_DIR)
@@ -253,7 +312,7 @@ def main() -> None:
     all_rows = []
     for name, pipe, en_def, u_src, u_flt, u_prm in configs:
         all_rows.extend(
-            run_stage(name, pipe, questions, en_def, u_src, u_flt, u_prm)
+            run_stage(name, pipe, questions, en_def, u_src, u_flt, u_prm, done=done)
         )
 
     df = pd.DataFrame(all_rows)
@@ -301,6 +360,10 @@ def main() -> None:
     print(attack_df.to_string(index=False) if not attack_df.empty else "(no attack-target questions)")
     print(f"[OK] Attack CSV   -> {attack_path}")
     plot_attack_breakdown(attack_df)
+
+    # Run finished: saved partial answers are no longer needed
+    if PARTIAL_PATH.exists():
+        PARTIAL_PATH.unlink()
 
 
 if __name__ == "__main__":

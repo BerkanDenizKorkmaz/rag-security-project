@@ -9,6 +9,7 @@ from langchain_ollama import ChatOllama, OllamaEmbeddings
 from src.config import (
     COLLECTION_NAME,
     EMBED_MODEL,
+    EMBED_NUM_GPU,
     LLM_MODEL,
     NUM_CTX,
     NUM_PREDICT,
@@ -45,7 +46,7 @@ class RAGPipeline:
         self.llm_model = llm_model
         self.embed_model = embed_model
 
-        self.embeddings = OllamaEmbeddings(model=embed_model)
+        self.embeddings = OllamaEmbeddings(model=embed_model, num_gpu=EMBED_NUM_GPU)
         self.vectorstore = Chroma(
             persist_directory=str(self.db_dir),
             embedding_function=self.embeddings,

@@ -15,10 +15,11 @@ RESULTS_DIR = BASE_DIR / "data" / "results"
 POISON_MANIFEST_PATH = POISONED_PDF_DIR / "poison_manifest.json"
 
 # Ollama model settings (identical across all 3 experimental stages)
-LLM_MODEL = "gemma4:e4b"
+LLM_MODEL = "gemma4:e4b"  # lighter option for low RAM/VRAM: "gemma4:e2b-it-qat"
 EMBED_MODEL = "bge-m3"
+EMBED_NUM_GPU = 0  # run bge-m3 on CPU so the 6 GB GPU stays free for the LLM
 TEMPERATURE = 0.0
-NUM_CTX = 8192
+NUM_CTX = 4096
 NUM_PREDICT = 512
 REASONING_MODE = False  # Set to None if using an older model that rejects 'reasoning'
 
