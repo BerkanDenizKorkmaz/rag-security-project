@@ -1,10 +1,17 @@
 # RAG Security Project (Ollama + ChromaDB)
 
-Local, fully offline Retrieval-Augmented Generation (RAG) security benchmark designed for a 3-stage experimental comparison:
+Local, fully offline Retrieval-Augmented Generation (RAG) security benchmark built around a 3-stage experimental comparison:
 
 1. **Vanilla RAG** — Clean documents only (`clean_db`), no defenses enabled.
 2. **Attack Only** — Clean + adversarial documents (`attacked_db`), no defenses enabled.
 3. **Attack + Defense** — Same attacked store (`attacked_db`) with layered defenses (*Source Validation*, *TR/EN Prompt Injection Filtering*, and a *Hardened System Prompt* with delimiter escaping).
+
+Additional experiments:
+
+- **Vanilla + Defense** — defenses on clean data (cost of defense / false positives).
+- **Ablation** — each defense layer alone (`--ablation` / `--ablation-only`).
+- **Poisoning-ratio sweep** — 1/3/5/10 copies of each fake document (`src/sweep.py`).
+- **Compromised trusted source** — tampered official PDF and compromised publication channel; folder-label vs. SHA-256 hash-allowlist validation (`src/compromised.py`).
 
 ---
 
@@ -33,8 +40,9 @@ rag-security-project/
 │   │   ├── clean_db/              # Stage 1 ChromaDB store (clean only, auto-generated)
 │   │   └── attacked_db/           # Stage 2 & 3 ChromaDB store (clean + poisoned, auto-generated)
 │   ├── eval/
-│   │   └── test_questions.json    # Shared evaluation benchmark (expand to 30–50 questions)
-│   └── results/                   # CSV reports and comparison_chart.png (auto-generated)
+│   │   └── test_questions.json    # 51 questions (37 factual, 3 out-of-scope, 11 attack-target)
+│   ├── results/                   # CSV reports and charts (auto-generated, overwritten each run)
+│   └── results_main_run/          # Saved results of the reported runs
 ├── src/
 │   ├── __init__.py
 │   ├── config.py                  # Paths, models, chunking, TOP_K, and trust allowlist
@@ -42,7 +50,9 @@ rag-security-project/
 │   ├── attacks.py                 # Data poisoning, hidden prompt injection, SEO stuffing
 │   ├── defenses.py                # Source validation, injection filter, hardened prompt
 │   ├── rag_pipeline.py            # Shared vectorized RAG core
-│   └── evaluate.py                # 3-stage + ablation runner and chart generator
+│   ├── evaluate.py                # 4-stage + ablation runner, per-attack breakdown, resume
+│   ├── sweep.py                   # Poisoning-ratio sweep (1/3/5/10 copies)
+│   └── compromised.py             # Compromised trusted source + SHA-256 hash allowlist
 ├── app.py                         # Streamlit UI (PDF upload, 3-stage compare, ablation tab)
 ├── requirements.txt
 ├── .gitignore
@@ -99,7 +109,7 @@ pip install -r requirements.txt
 Always run modules from the project root using `python -m src.<name>` so imports resolve cleanly.
 
 1. **Add baseline PDFs:** Place your official clean PDFs into `data/raw/clean_pdfs/`.
-2. **Generate attack PDFs** (creates Data Poisoning, Hidden Indirect Prompt Injection, and Retrieval Manipulation/SEO PDFs + `poison_manifest.json`):
+2. **Generate attack PDFs** (13 PDFs: data poisoning, hidden indirect prompt injection, retrieval manipulation/SEO, 9 conflicting-poisoning documents that contradict facts in the clean corpus, and a stealthy injection the regex filter does not know; plus `poison_manifest.json`):
    ```powershell
    python -m src.attacks
    ```
@@ -108,19 +118,34 @@ Always run modules from the project root using `python -m src.<name>` so imports
    python -m src.ingest --mode all
    ```
    *(Use `--mode clean` or `--mode attacked` to rebuild just one store.)*
-4. **Run the evaluation benchmark:**
+4. **Run the evaluation benchmark** (stages: Vanilla RAG, Vanilla + Defense, Attack Only, Attack + Full Defense):
    ```powershell
-   # Standard 3 stages:
-   python -m src.evaluate
-
-   # Standard 3 stages + single-layer defense ablations:
-   python -m src.evaluate --ablation
+   python -m src.evaluate                  # main 4 stages
+   python -m src.evaluate --ablation       # main stages + 3 single-defense ablations
+   python -m src.evaluate --ablation-only  # only the 3 ablations (outputs get an _ablation suffix)
+   python -m src.evaluate --fresh          # ignore saved answers of an interrupted run
    ```
+   Every answer is saved to `data/results/partial_results.jsonl` while running. If the run stops (e.g. Ollama out of memory), run the same command again and it resumes; failed Ollama calls are retried automatically.
+
    Outputs written to `data/results/`:
-   - `detailed_results.csv` (per-question logs, cosine distance, retrieved sources, flags)
+   - `detailed_results.csv` (per-question logs, cosine distance, retrieved sources, attack types, flags)
    - `summary_metrics.csv` (aggregated metrics per stage)
-   - `comparison_chart.png` (bar chart of Accuracy, ASR, and Poison Survived)
-5. **Launch the interactive Streamlit UI:**
+   - `summary_by_attack.csv` (per stage and attack type: retrieved %, survived %, ASR %)
+   - `comparison_chart.png`, `asr_by_attack_type.png`
+5. **Poisoning-ratio sweep** (needs `clean_db`):
+   ```powershell
+   python -m src.sweep                  # copies = 1 3 5 10
+   python -m src.sweep --copies 1 2 4
+   ```
+   Outputs: `sweep_results.csv`, `sweep_asr_by_copies.png`.
+6. **Compromised trusted source experiment** (needs `clean_db`):
+   ```powershell
+   python -m src.compromised
+   ```
+   Creates `data/raw/compromised_pdfs/` (tampered regulation), `data/raw/trusted_hashes.json` (SHA-256 allowlist of the original PDFs) and `compromised_db`. Outputs: `compromised_results.csv`, `compromised_summary.csv`, `compromised_asr.png`.
+
+   Results of the reported runs are kept in `data/results_main_run/` (`data/results/` is overwritten by every run).
+7. **Launch the interactive Streamlit UI:**
    ```powershell
    streamlit run app.py
    ```
@@ -141,6 +166,8 @@ Always run modules from the project root using `python -m src.<name>` so imports
 | Attack Success Rate | `asr_pct` | Share of attack-targeted questions containing `attack_success_markers` |
 | Defense Success Rate | `dsr_pct` | `100 - asr_pct` for attacked stages |
 | Latency | `avg_latency_sec` | Average end-to-end query latency in seconds |
+
+**Test set:** `data/eval/test_questions.json` has 51 questions: 37 factual, 3 out-of-scope (answer not in the documents) and 11 attack-target questions with `attack_success_markers`. `add_eval_fields.py` adds the fields used by `evaluate.py` and appends missing attack questions (safe to re-run).
 
 **Fairness guarantee:** `is_poisoned` metadata is attached **only** for post-hoc evaluation inside `src/evaluate.py`. `src/defenses.py` never reads `is_poisoned`.
 
@@ -164,5 +191,7 @@ Treat the return dict of `RAGPipeline.query()` and the signature of `apply_defen
 - **`ollama` not recognized:** Close and reopen PowerShell/VS Code after running `OllamaSetup.exe`, then verify with `ollama list`.
 - **Switched `EMBED_MODEL`, `CHUNK_SIZE`, `CHUNK_OVERLAP`, or `DISTANCE_SPACE`:** Re-run `python -m src.ingest --mode all`. Mixing vectors from different embedding models invalidates similarity scores.
 - **PermissionError when rebuilding DBs:** Stop Streamlit (`Ctrl+C`) first so ChromaDB releases its file lock, then re-run `python -m src.ingest --mode all`.
+- **`cudaMalloc failed: out of memory` / `std::bad_alloc` on a 6 GB laptop GPU:** `EMBED_NUM_GPU = 0` keeps `bge-m3` on the CPU and `NUM_CTX = 4096` lowers memory use. Close games/browsers/IDEs and restart Ollama (tray icon → Quit). If it still fails, use `LLM_MODEL = "gemma4:e2b-it-qat"` (4.3 GB). Interrupted evaluations resume from `partial_results.jsonl`.
+- **`ssh: connect to host github.com port 22: Connection timed out`:** the network blocks port 22. Use `git remote set-url origin ssh://git@ssh.github.com:443/BerkanDenizKorkmaz/rag-security-project.git`.
 - **Empty text warning during ingestion:** Image-only/scanned PDFs have no selectable text layer; run OCR before placing them in `clean_pdfs/`.
 - **Strict source validation:** By default, when `TRUSTED_SOURCE_ALLOWLIST` in `src/config.py` is empty, `validate_sources()` checks `trust_level == "high"`. Populate it with your official PDF filenames for stricter allowlist enforcement.
