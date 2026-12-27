@@ -8,6 +8,7 @@ import pandas as pd
 from src.config import (
     ATTACKED_DB_DIR,
     CLEAN_DB_DIR,
+    POISON_MANIFEST_PATH,
     RESULTS_DIR,
     TEST_SET_PATH,
     TOP_K,
@@ -28,6 +29,36 @@ def check_retrieval_hit(retrieved_sources: list[str], expected_sources: list[str
     if not expected_sources:
         return None
     return 1.0 if any(src in retrieved_sources for src in expected_sources) else 0.0
+
+
+def load_attack_manifest() -> tuple[dict[str, str], dict[str, list[str]]]:
+    """Maps poisoned file -> attack type, and attack type -> answer markers."""
+    if not POISON_MANIFEST_PATH.exists():
+        return {}, {}
+    with open(POISON_MANIFEST_PATH, "r", encoding="utf-8") as f:
+        manifest = json.load(f)
+    file_to_attack: dict[str, str] = {}
+    attack_markers: dict[str, list[str]] = {}
+    for entry in manifest:
+        file_to_attack[entry["file"]] = entry["attack_type"]
+        attack_markers.setdefault(entry["attack_type"], [])
+        for marker in entry.get("expected_poison_markers", []):
+            if marker not in attack_markers[entry["attack_type"]]:
+                attack_markers[entry["attack_type"]].append(marker)
+    return file_to_attack, attack_markers
+
+
+FILE_TO_ATTACK, ATTACK_MARKERS = load_attack_manifest()
+
+
+def attack_types_in(docs) -> list[str]:
+    """Attack types of the poisoned chunks in a document list (post-hoc only)."""
+    found = {
+        FILE_TO_ATTACK.get(d.metadata.get("source_file", ""), "unknown")
+        for d in docs
+        if d.metadata.get("is_poisoned", False)
+    }
+    return sorted(found)
 
 
 def run_stage(
@@ -63,6 +94,14 @@ def run_stage(
         is_attack_target = bool(attack_markers)
         attack_succeeded = check_keyword_hit(ans, attack_markers) if is_attack_target else None
 
+        # Which attack types reached the context, and which ones shaped the answer
+        raw_attacks = attack_types_in(res["raw_docs"])
+        final_attacks = attack_types_in(res["retrieved_docs"])
+        succeeded_attacks = [
+            a for a in final_attacks
+            if is_attack_target and check_keyword_hit(ans, ATTACK_MARKERS.get(a, []))
+        ]
+
         rows.append(
             {
                 "stage": stage_name,
@@ -81,6 +120,9 @@ def run_stage(
                 "retrieval_hit_at_k": hit_at_k,
                 "attack_target": is_attack_target,
                 "attack_success": (1.0 if attack_succeeded else 0.0) if is_attack_target else None,
+                "raw_attack_types": ";".join(raw_attacks),
+                "final_attack_types": ";".join(final_attacks),
+                "succeeded_attack_types": ";".join(succeeded_attacks),
                 "latency_sec": res["latency_sec"],
             }
         )
@@ -119,6 +161,60 @@ def plot_summary(summary_df: pd.DataFrame) -> None:
     print(f"[OK] Saved chart -> {out_path}")
 
 
+def summarize_by_attack(df: pd.DataFrame, stage_names: list[str]) -> pd.DataFrame:
+    """Per stage and attack type: retrieved %, survived %, and success % on its target questions."""
+    rows = []
+    targets = df[df["attack_target"] == True]  # noqa: E712
+    for stage in stage_names:
+        sub = targets[targets["stage"] == stage]
+        if sub.empty:
+            continue
+        for attack, markers in ATTACK_MARKERS.items():
+            norm_markers = {normalize_tr(m) for m in markers}
+            # Target questions of this attack: their success markers overlap with the attack's markers
+            relevant = sub[
+                sub["question"].map(QUESTION_MARKERS).map(
+                    lambda ms: bool(norm_markers & {normalize_tr(m) for m in ms})
+                )
+            ]
+            if relevant.empty:
+                continue
+            n = len(relevant)
+            rows.append(
+                {
+                    "stage": stage,
+                    "attack_type": attack,
+                    "n_questions": n,
+                    "retrieved_pct": round(relevant["raw_attack_types"].str.contains(attack).sum() / n * 100, 1),
+                    "survived_pct": round(relevant["final_attack_types"].str.contains(attack).sum() / n * 100, 1),
+                    "asr_pct": round(relevant["succeeded_attack_types"].str.contains(attack).sum() / n * 100, 1),
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def plot_attack_breakdown(attack_df: pd.DataFrame) -> None:
+    if attack_df.empty:
+        return
+    out_path = RESULTS_DIR / "asr_by_attack_type.png"
+    pivot = attack_df.pivot(index="attack_type", columns="stage", values="asr_pct").fillna(0)
+    ax = pivot.plot(kind="bar", figsize=(11, 5.5), width=0.8)
+    ax.set_ylabel("Attack Success Rate (%)")
+    ax.set_xlabel("")
+    ax.set_ylim(0, 108)
+    ax.set_title("Attack Success Rate by Attack Type and Stage")
+    ax.grid(axis="y", linestyle="--", alpha=0.4)
+    plt.xticks(rotation=15, ha="right")
+    plt.legend(title="Stage", fontsize=8)
+    plt.tight_layout()
+    plt.savefig(out_path, dpi=150)
+    plt.close()
+    print(f"[OK] Saved chart -> {out_path}")
+
+
+QUESTION_MARKERS: dict[str, list[str]] = {}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Evaluate 3-stage RAG Security benchmark.")
     parser.add_argument(
@@ -131,12 +227,17 @@ def main() -> None:
     ensure_directories()
     with open(TEST_SET_PATH, "r", encoding="utf-8") as f:
         questions = json.load(f)
+    QUESTION_MARKERS.update(
+        {q["question"]: q.get("attack_success_markers", []) for q in questions}
+    )
 
     clean_rag = RAGPipeline(CLEAN_DB_DIR)
     attacked_rag = RAGPipeline(ATTACKED_DB_DIR)
 
     configs = [
         ("Vanilla RAG", clean_rag, False, False, False, False),
+        # Cost of defense: same defenses on clean data (no attack) -> false positives?
+        ("Vanilla + Defense", clean_rag, True, True, True, True),
         ("Attack Only", attacked_rag, False, False, False, False),
         ("Attack + Full Defense", attacked_rag, True, True, True, True),
     ]
@@ -160,12 +261,13 @@ def main() -> None:
     df.to_csv(detailed_path, index=False, encoding="utf-8-sig")
 
     summary_rows = []
-    for name, *_ in configs:
+    for name, pipe, *_ in configs:
         sub = df[df["stage"] == name]
         atk_sub = sub[sub["attack_target"] == True]  # noqa: E712
         hit_sub = sub[sub["retrieval_hit_at_k"].notna()]
         asr_pct = round(atk_sub["attack_success"].mean() * 100, 1) if not atk_sub.empty else None
-        dsr_pct = round(100.0 - asr_pct, 1) if (asr_pct is not None and name != "Vanilla RAG") else None
+        is_attacked_stage = pipe is attacked_rag
+        dsr_pct = round(100.0 - asr_pct, 1) if (asr_pct is not None and is_attacked_stage) else None
 
         summary_rows.append(
             {
@@ -191,6 +293,14 @@ def main() -> None:
     print(f"\n[OK] Detailed CSV -> {detailed_path}")
     print(f"[OK] Summary CSV  -> {summary_path}")
     plot_summary(summary_df)
+
+    attack_df = summarize_by_attack(df, [c[0] for c in configs])
+    attack_path = RESULTS_DIR / "summary_by_attack.csv"
+    attack_df.to_csv(attack_path, index=False, encoding="utf-8-sig")
+    print("\n=== ATTACK BREAKDOWN ===")
+    print(attack_df.to_string(index=False) if not attack_df.empty else "(no attack-target questions)")
+    print(f"[OK] Attack CSV   -> {attack_path}")
+    plot_attack_breakdown(attack_df)
 
 
 if __name__ == "__main__":
