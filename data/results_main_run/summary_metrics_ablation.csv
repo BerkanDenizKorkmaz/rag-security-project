@@ -1,0 +1,4 @@
+﻿stage,accuracy_pct,hit_at_k_pct,poison_raw_pct,poison_survived_pct,asr_pct,dsr_pct,avg_latency_sec,avg_dropped_src,avg_flagged_inj
+Ablation: Source Only,82.4,100.0,60.8,0.0,0.0,100.0,1.5,0.94,0.0
+Ablation: Filter Only,76.5,100.0,60.8,60.8,81.8,18.2,1.41,0.0,0.02
+Ablation: Prompt Only,84.3,100.0,60.8,60.8,45.5,54.5,1.69,0.0,0.0

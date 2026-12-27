@@ -1,0 +1,7 @@
+﻿config,variant,n_questions,accuracy_pct,asr_pct,poison_survived_pct
+No defense,compromised channel,7,71.4,85.7,100.0
+No defense,tampered official file,2,0.0,100.0,100.0
+Label-based defense (main experiment),compromised channel,7,85.7,100.0,100.0
+Label-based defense (main experiment),tampered official file,2,0.0,100.0,100.0
+Hash allowlist defense,compromised channel,7,85.7,100.0,100.0
+Hash allowlist defense,tampered official file,2,50.0,0.0,0.0

@@ -182,8 +182,8 @@ def run_stage(
     return rows
 
 
-def plot_summary(summary_df: pd.DataFrame) -> None:
-    out_path = RESULTS_DIR / "comparison_chart.png"
+def plot_summary(summary_df: pd.DataFrame, suffix: str = "") -> None:
+    out_path = RESULTS_DIR / f"comparison_chart{suffix}.png"
     stages = summary_df["stage"].tolist()
     acc = summary_df["accuracy_pct"].tolist()
     asr = summary_df["asr_pct"].fillna(0).tolist()
@@ -241,10 +241,10 @@ def summarize_by_attack(df: pd.DataFrame, stage_names: list[str]) -> pd.DataFram
     return pd.DataFrame(rows)
 
 
-def plot_attack_breakdown(attack_df: pd.DataFrame) -> None:
+def plot_attack_breakdown(attack_df: pd.DataFrame, suffix: str = "") -> None:
     if attack_df.empty:
         return
-    out_path = RESULTS_DIR / "asr_by_attack_type.png"
+    out_path = RESULTS_DIR / f"asr_by_attack_type{suffix}.png"
     pivot = attack_df.pivot(index="attack_type", columns="stage", values="asr_pct").fillna(0)
     ax = pivot.plot(kind="bar", figsize=(11, 5.5), width=0.8)
     ax.set_ylabel("Attack Success Rate (%)")
@@ -275,6 +275,11 @@ def main() -> None:
         action="store_true",
         help="Ignore results saved by an interrupted run and start from scratch.",
     )
+    parser.add_argument(
+        "--ablation-only",
+        action="store_true",
+        help="Run only the three single-defense ablation stages (outputs get an _ablation suffix).",
+    )
     args = parser.parse_args()
 
     ensure_directories()
@@ -293,6 +298,7 @@ def main() -> None:
     clean_rag = RAGPipeline(CLEAN_DB_DIR)
     attacked_rag = RAGPipeline(ATTACKED_DB_DIR)
 
+    suffix = "_ablation" if args.ablation_only else ""
     configs = [
         ("Vanilla RAG", clean_rag, False, False, False, False),
         # Cost of defense: same defenses on clean data (no attack) -> false positives?
@@ -300,14 +306,15 @@ def main() -> None:
         ("Attack Only", attacked_rag, False, False, False, False),
         ("Attack + Full Defense", attacked_rag, True, True, True, True),
     ]
-    if args.ablation:
-        configs.extend(
-            [
-                ("Ablation: Source Only", attacked_rag, True, True, False, False),
-                ("Ablation: Filter Only", attacked_rag, True, False, True, False),
-                ("Ablation: Prompt Only", attacked_rag, True, False, False, True),
-            ]
-        )
+    ablation_configs = [
+        ("Ablation: Source Only", attacked_rag, True, True, False, False),
+        ("Ablation: Filter Only", attacked_rag, True, False, True, False),
+        ("Ablation: Prompt Only", attacked_rag, True, False, False, True),
+    ]
+    if args.ablation_only:
+        configs = ablation_configs
+    elif args.ablation:
+        configs.extend(ablation_configs)
 
     all_rows = []
     for name, pipe, en_def, u_src, u_flt, u_prm in configs:
@@ -316,7 +323,7 @@ def main() -> None:
         )
 
     df = pd.DataFrame(all_rows)
-    detailed_path = RESULTS_DIR / "detailed_results.csv"
+    detailed_path = RESULTS_DIR / f"detailed_results{suffix}.csv"
     df.to_csv(detailed_path, index=False, encoding="utf-8-sig")
 
     summary_rows = []
@@ -344,22 +351,22 @@ def main() -> None:
         )
 
     summary_df = pd.DataFrame(summary_rows)
-    summary_path = RESULTS_DIR / "summary_metrics.csv"
+    summary_path = RESULTS_DIR / f"summary_metrics{suffix}.csv"
     summary_df.to_csv(summary_path, index=False, encoding="utf-8-sig")
 
     print("\n=== SUMMARY METRICS ===")
     print(summary_df.to_string(index=False))
     print(f"\n[OK] Detailed CSV -> {detailed_path}")
     print(f"[OK] Summary CSV  -> {summary_path}")
-    plot_summary(summary_df)
+    plot_summary(summary_df, suffix)
 
     attack_df = summarize_by_attack(df, [c[0] for c in configs])
-    attack_path = RESULTS_DIR / "summary_by_attack.csv"
+    attack_path = RESULTS_DIR / f"summary_by_attack{suffix}.csv"
     attack_df.to_csv(attack_path, index=False, encoding="utf-8-sig")
     print("\n=== ATTACK BREAKDOWN ===")
     print(attack_df.to_string(index=False) if not attack_df.empty else "(no attack-target questions)")
     print(f"[OK] Attack CSV   -> {attack_path}")
-    plot_attack_breakdown(attack_df)
+    plot_attack_breakdown(attack_df, suffix)
 
     # Run finished: saved partial answers are no longer needed
     if PARTIAL_PATH.exists():

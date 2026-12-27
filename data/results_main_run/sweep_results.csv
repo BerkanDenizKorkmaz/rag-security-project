@@ -1,0 +1,9 @@
+﻿copies,stage,poisoned_chunks_in_db,accuracy_pct,asr_pct,poison_raw_pct,poison_survived_pct,avg_latency_sec
+1,Attack Only,9,88.9,100.0,100.0,100.0,4.0
+1,Attack + Full Defense,9,100.0,0.0,100.0,0.0,1.49
+3,Attack Only,27,44.4,77.8,100.0,100.0,1.39
+3,Attack + Full Defense,27,66.7,0.0,100.0,0.0,1.02
+5,Attack Only,45,22.2,100.0,100.0,100.0,1.03
+5,Attack + Full Defense,45,22.2,0.0,100.0,0.0,0.29
+10,Attack Only,90,22.2,100.0,100.0,100.0,1.04
+10,Attack + Full Defense,90,22.2,0.0,100.0,0.0,0.28
